@@ -1,0 +1,78 @@
+// Grafana Alloy — collecte les logs du conteneur backend et les pousse
+// vers le service de vérification d'intégrité (proxy Loki).
+
+logging {
+  level  = "warn"
+  format = "logfmt"
+}
+
+// Découverte de tous les conteneurs Docker locaux.
+discovery.docker "local" {
+  host = "tcp://socket-proxy:2375"
+}
+
+// Filtre : ne garder que le conteneur "backend".
+discovery.relabel "backend" {
+  targets = discovery.docker.local.targets
+
+  rule {
+    source_labels = ["__meta_docker_container_name"]
+    regex         = "^/.*backend.*$"
+    action        = "keep"
+  }
+
+  rule {
+    source_labels = ["__meta_docker_container_name"]
+    regex         = "^/(.+)$"
+    target_label  = "container"
+    replacement   = "$1"
+  }
+
+  rule {
+    target_label = "source"
+    replacement  = "app-server"
+  }
+}
+
+// Lecture des logs stdout/stderr du conteneur via l'API Docker.
+loki.source.docker "backend" {
+  host       = "tcp://socket-proxy:2375"
+  targets    = discovery.relabel.backend.output
+  forward_to = [loki.process.parse.receiver]
+}
+
+// Extraction des champs JSON pour en faire des labels Loki (faible cardinalité).
+loki.process "parse" {
+  stage.json {
+    expressions = {
+      log_type = "log_type",
+      level    = "level",
+      action   = "action",
+      outcome  = "outcome",
+    }
+  }
+
+  stage.labels {
+    values = {
+      log_type = "",
+      level    = "",
+    }
+  }
+
+  // Supprimer les logs opérationnels Pino (pas de champ log_type).
+  // Seuls les logs AUDIT et les autres types structurés passent vers Loki.
+  stage.drop {
+    source     = "log_type"
+    expression = "^$"
+  }
+
+  forward_to = [loki.write.verifier.receiver]
+}
+
+// Envoi vers le proxy de vérification d'intégrité.
+// Le proxy vérifie la chaîne HMAC, ajoute integrity_status, puis transfère à Loki.
+loki.write "verifier" {
+  endpoint {
+    url = "http://verifier:3101/loki/api/v1/push"
+  }
+}

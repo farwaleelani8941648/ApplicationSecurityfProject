@@ -1,0 +1,394 @@
+generator client {
+  provider      = "prisma-client-js"
+  output        = "../src/generated/prisma"
+  binaryTargets = ["native", "debian-openssl-3.0.x"]
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  PATIENT
+  DOCTOR
+  ADMIN
+}
+
+enum UserStatus {
+  ACTIVE
+  PENDING_DOCTOR_APPROVAL
+  REJECTED
+}
+
+enum DoctorRegistrationStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+enum CertificateStatus {
+  ACTIVE
+  REVOKED
+  EXPIRED
+}
+
+enum DoctorAppointmentStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  REMOVED
+}
+
+enum FileActionType {
+  UPLOAD
+  REPLACE
+  DELETE
+}
+
+enum FileActionStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  CANCELLED
+}
+
+enum ChallengeType {
+  REGISTRATION
+  DEVICE_REGISTRATION
+  AUTHENTICATION
+}
+
+enum AuditAction {
+  USER_REGISTERED
+  USER_LOGIN
+  USER_LOGOUT
+  ADMIN_BOOTSTRAPPED
+  DOCTOR_REGISTRATION_REQUESTED
+  DOCTOR_REGISTRATION_APPROVED
+  DOCTOR_REGISTRATION_REJECTED
+  DOCTOR_APPOINTMENT_REQUESTED
+  DOCTOR_APPOINTMENT_APPROVED
+  DOCTOR_APPOINTMENT_REJECTED
+  CERTIFICATE_ISSUED
+  CERTIFICATE_REVOKED
+  DEVICE_ADDED
+  DEVICE_REVOKED
+  RECORD_CREATED
+  RECORD_SHARED
+  RECORD_ACCESS_REVOKED
+  FILE_UPLOADED
+  FILE_DOWNLOADED
+  FILE_REPLACED
+  FILE_DELETED
+  FILE_ACTION_REQUESTED
+  FILE_ACTION_APPROVED
+  FILE_ACTION_REJECTED
+  FILE_METADATA_VIEWED
+  PERMISSION_GRANTED
+  PERMISSION_REVOKED
+  AUTH_FAILED
+  API_ACCESS
+}
+
+enum AuditOutcome {
+  SUCCESS
+  DENIED
+  NOT_FOUND
+  ERROR
+}
+
+model User {
+  uid         String      @id @default(uuid())
+  email       String      @unique
+  displayName String      @map("display_name")
+  role        Role        @default(PATIENT)
+  status      UserStatus  @default(ACTIVE)
+  challenges  Challenge[]
+  doctor      Doctor?
+  records     Record?
+  devices     Device[]
+  auditLogs   AuditLog[]
+  patientAppointments DoctorAppointment[] @relation("PatientAppointments")
+  requestedAppointments DoctorAppointment[] @relation("AppointmentRequester")
+  doctorRegistrationRequest  DoctorRegistrationRequest?  @relation("DoctorRegistrationUser")
+  reviewedDoctorRegistrations DoctorRegistrationRequest[] @relation("DoctorRegistrationReviewer")
+
+  @@map("users")
+}
+
+model RefreshToken {
+  id        String @id @default(uuid())
+  tokenHash String @unique @map("token_hash")
+
+  // DPoP key thumbprint (jkt) this token is sender-constrained to. The refresh
+  // request must present a proof from the same key, so a stolen refresh token
+  // alone is unusable.
+  dpopJkt String? @map("dpop_jkt")
+
+  fkDevice String @map("fk_device")
+
+  device Device @relation(fields: [fkDevice], references: [uid], onDelete: Cascade)
+
+  expiresAt DateTime  @map("expires_at")
+  revokedAt DateTime? @map("revoked_at")
+  createdAt DateTime  @default(now()) @map("created_at")
+
+  @@index([fkDevice])
+  @@map("refresh_tokens")
+}
+
+model WebAuthnCredential {
+  id       String @id
+  fkDevice String @map("fk_device")
+
+  device Device @relation(fields: [fkDevice], references: [uid], onDelete: Cascade)
+
+  publicKey              Bytes    @map("public_key")
+  counter                BigInt   @default(0)
+  transports             String[]
+  prfSalt                String   @map("prf_salt")
+  encryptedRsaPrivateKey String   @map("encrypted_rsa_private_key")
+  encryptedSigningKey    String   @map("encrypted_signing_key")
+  createdAt              DateTime @default(now()) @map("created_at")
+
+  @@index([fkDevice])
+  @@map("webauthn_credentials")
+}
+
+model Challenge {
+  id        String        @id @default(uuid())
+  value     String
+  fkUser    String        @map("fk_user")
+  user      User          @relation(fields: [fkUser], references: [uid], onDelete: Cascade)
+  type      ChallengeType
+  prfSalt   String?       @map("prf_salt")
+  expiresAt DateTime      @map("expires_at")
+  createdAt DateTime      @default(now()) @map("created_at")
+
+  @@index([fkUser, type, expiresAt])
+  @@map("challenges")
+}
+
+model Doctor {
+  uid               String              @id
+  specialisation    String
+  organisation      String
+  user              User                @relation(fields: [uid], references: [uid], onDelete: Cascade)
+  certificates      DoctorCertificate[]
+  appointments      DoctorAppointment[]
+  fileActionRequests FileActionRequest[]
+
+  @@map("doctors")
+}
+
+model DoctorCertificate {
+  uid            String            @id @default(uuid())
+  fkDoctor       String            @map("fk_doctor")
+  serialNumber   String            @unique @map("serial_number")
+  status         CertificateStatus @default(ACTIVE)
+  fileName       String            @unique @map("file_name")
+  expiresAt      DateTime          @map("expires_at")
+  revokedAt      DateTime?         @map("revoked_at")
+  createdAt      DateTime          @default(now()) @map("created_at")
+  updatedAt      DateTime          @updatedAt @map("updated_at")
+
+  doctor         Doctor            @relation(fields: [fkDoctor], references: [uid], onDelete: Cascade)
+
+  @@index([fkDoctor])
+  @@index([status])
+  @@map("doctor_certificates")
+}
+
+model DoctorRegistrationRequest {
+  uid            String                   @id @default(uuid())
+  fkUser         String                   @unique @map("fk_user")
+  user           User                     @relation("DoctorRegistrationUser", fields: [fkUser], references: [uid], onDelete: Cascade)
+  firstName      String                   @map("first_name")
+  lastName       String                   @map("last_name")
+  birthDate      DateTime                 @map("birth_date")
+  organisation   String
+  specialisation String
+  csr            String?                  @map("csr")
+  status         DoctorRegistrationStatus @default(PENDING)
+  reviewReason   String?                  @map("review_reason")
+  reviewedBy     String?                  @map("reviewed_by")
+  reviewer       User?                    @relation("DoctorRegistrationReviewer", fields: [reviewedBy], references: [uid], onDelete: SetNull)
+  reviewedAt     DateTime?                @map("reviewed_at")
+  createdAt      DateTime                 @default(now()) @map("created_at")
+  updatedAt      DateTime                 @updatedAt @map("updated_at")
+
+  @@index([status, createdAt])
+  @@index([reviewedBy])
+  @@map("doctor_registration_requests")
+}
+
+model Record {
+  uid         String              @id @default(uuid())
+  fkUser      String              @unique @map("fk_user")
+  user        User                @relation(fields: [fkUser], references: [uid])
+  files       Files[]
+  permissions PermissionsAccess[]
+  appointments DoctorAppointment[]
+  fileActionRequests FileActionRequest[]
+  auditLogs   AuditLog[]
+
+  @@map("records")
+}
+
+model Files {
+  uid               String   @id @default(uuid())
+  encryptedName     String   @map("encrypted_name")
+  encryptedMetadata String   @map("encrypted_metadata")
+  storageKey        String   @unique @map("storage_key")
+  fkRecord          String   @map("fk_record")
+  fkSignerDevice    String   @map("fk_signer_device")
+  cipherVersion     String   @default("aes-256-gcm:v1") @map("cipher_version")
+  iv                String
+  sizeBytes         Int      @map("size_bytes")
+  contentHash       String   @map("content_hash")
+  signature         String
+  createdAt         DateTime @default(now()) @map("created_at")
+  updatedAt         DateTime @updatedAt @map("updated_at")
+
+  record       Record @relation(fields: [fkRecord], references: [uid], onDelete: Cascade)
+  signerDevice Device @relation("FilesSigned", fields: [fkSignerDevice], references: [uid], onDelete: Restrict)
+  actionRequests FileActionRequest[] @relation("FileActionTarget")
+
+  @@index([fkRecord, createdAt])
+  @@index([fkSignerDevice])
+  @@map("files")
+}
+
+model PermissionsAccess {
+  uid          String @id @default(uuid())
+  fkDevice     String @map("fk_device")
+  fkRecord     String @map("fk_record")
+  encryptedDek String @map("encrypted_dek")
+
+  device Device @relation(fields: [fkDevice], references: [uid], onDelete: Cascade)
+  record Record @relation(fields: [fkRecord], references: [uid], onDelete: Cascade)
+
+  createdAt DateTime  @default(now()) @map("created_at")
+  revokedAt DateTime? @map("revoked_at")
+
+  @@unique([fkDevice, fkRecord])
+  @@index([fkRecord])
+  @@map("permissions_access")
+}
+
+model DoctorAppointment {
+  uid         String                  @id @default(uuid())
+  fkRecord    String                  @map("fk_record")
+  fkPatient   String                  @map("fk_patient")
+  fkDoctor    String                  @map("fk_doctor")
+  // Nullable so the appointment survives requester account deletion
+  // (see `requester` relation below: onDelete: SetNull). Always set on creation.
+  requestedBy String?                 @map("requested_by")
+  status      DoctorAppointmentStatus @default(PENDING)
+  reason      String?
+  createdAt   DateTime                @default(now()) @map("created_at")
+  updatedAt   DateTime                @updatedAt @map("updated_at")
+  reviewedAt  DateTime?               @map("reviewed_at")
+  removedAt   DateTime?               @map("removed_at")
+
+  record    Record @relation(fields: [fkRecord], references: [uid], onDelete: Cascade)
+  patient   User   @relation("PatientAppointments", fields: [fkPatient], references: [uid], onDelete: Cascade)
+  doctor    Doctor @relation(fields: [fkDoctor], references: [uid], onDelete: Cascade)
+  requester User?  @relation("AppointmentRequester", fields: [requestedBy], references: [uid], onDelete: SetNull)
+
+  @@unique([fkRecord, fkDoctor])
+  @@index([fkPatient, status, createdAt])
+  @@index([fkDoctor, status, createdAt])
+  @@map("doctor_appointments")
+}
+
+model FileActionRequest {
+  uid               String           @id @default(uuid())
+  fkRecord          String           @map("fk_record")
+  fkFile            String?          @map("fk_file")
+  fkDoctor          String           @map("fk_doctor")
+  fkDoctorDevice    String           @map("fk_doctor_device")
+  action            FileActionType
+  status            FileActionStatus @default(PENDING)
+  encryptedName     String?          @map("encrypted_name")
+  encryptedMetadata String?          @map("encrypted_metadata")
+  storageKey        String?          @unique @map("storage_key")
+  cipherVersion     String?          @map("cipher_version")
+  iv                String?
+  sizeBytes         Int?             @map("size_bytes")
+  contentHash       String?          @map("content_hash")
+  signature         String?
+  createdAt         DateTime         @default(now()) @map("created_at")
+  updatedAt         DateTime         @updatedAt @map("updated_at")
+  reviewedAt        DateTime?        @map("reviewed_at")
+
+  record       Record @relation(fields: [fkRecord], references: [uid], onDelete: Cascade)
+  targetFile   Files? @relation("FileActionTarget", fields: [fkFile], references: [uid], onDelete: SetNull)
+  doctor       Doctor @relation(fields: [fkDoctor], references: [uid], onDelete: Cascade)
+  doctorDevice Device @relation("DoctorFileActions", fields: [fkDoctorDevice], references: [uid], onDelete: Restrict)
+
+  @@index([fkRecord, status, createdAt])
+  @@index([fkDoctor, status, createdAt])
+  @@index([fkFile])
+  @@map("file_action_requests")
+}
+
+model Device {
+  uid                 String  @id @default(uuid()) @map("id")
+  deviceName          String? @map("device_name")
+  rsaPublicKeyJwk     String? @map("rsa_public_key_jwk")
+  signingPublicKeyJwk String? @map("signing_public_key_jwk")
+  fkUser              String  @map("fk_user")
+  user                User    @relation(fields: [fkUser], references: [uid], onDelete: Cascade)
+
+  credentials   WebAuthnCredential[]
+  refreshTokens RefreshToken[]
+  permissions   PermissionsAccess[]
+  signedFiles   Files[]              @relation("FilesSigned")
+  doctorFileActions FileActionRequest[] @relation("DoctorFileActions")
+  auditLogs     AuditLog[]
+
+  createdAt  DateTime  @default(now()) @map("created_at")
+  lastSeenAt DateTime? @map("last_seen_at")
+  revokedAt  DateTime? @map("revoked_at")
+
+  @@index([fkUser])
+  @@map("devices")
+}
+
+model AuditLog {
+  uid          String       @id @default(uuid())
+  fkUser       String?      @map("fk_user")
+  fkDevice     String?      @map("fk_device")
+  fkRecord     String?      @map("fk_record")
+  fkFile       String?      @map("fk_file")
+  targetUserId String?      @map("target_user_id")
+  action       AuditAction
+  outcome      AuditOutcome
+  ipAddress    String?      @map("ip_address")
+  userAgent    String?      @map("user_agent")
+  method       String?
+  path         String?
+  statusCode   Int?         @map("status_code")
+  details      Json?
+  createdAt    DateTime     @default(now()) @map("created_at")
+
+  user   User?   @relation(fields: [fkUser], references: [uid], onDelete: SetNull)
+  device Device? @relation(fields: [fkDevice], references: [uid], onDelete: SetNull)
+  record Record? @relation(fields: [fkRecord], references: [uid], onDelete: SetNull)
+
+  @@index([fkUser, createdAt])
+  @@index([fkRecord, createdAt])
+  @@index([fkFile, createdAt])
+  @@index([action, createdAt])
+  @@map("audit_logs")
+}
+model DpopReplay {
+  jti       String   @id
+  expiresAt DateTime @map("expires_at")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@index([expiresAt])
+  @@map("dpop_replay")
+}

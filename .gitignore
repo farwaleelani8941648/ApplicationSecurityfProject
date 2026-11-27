@@ -1,0 +1,71 @@
+**.env
+
+**node_modules/
+
+**dist/
+
+secure_storage/
+
+step-ca/certs/*.crt
+
+
+# Environment variables and credentials
+.env
+.env.*
+!.env.example
+*.local
+
+# Private keys and certificates
+*.key
+*.pem
+*.p12
+*.pfx
+*.jks
+*.keystore
+*.csr
+*.crt
+
+# Certificate authority and sensitive storage
+step-ca/secrets/
+step-ca/db/
+step-ca/certs/*.crt
+secure_storage/
+acme.json
+
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Build and generated files
+dist/
+build/
+coverage/
+.next/
+.cache/
+
+# Local development tools
+.idea/
+.vscode/
+.claude/
+*.iml
+
+# Logs and temporary files
+*.log
+*.tmp
+*.bak
+logs/
+
+# Databases and backups
+*.db
+*.sqlite
+*.sqlite3
+*.dump
+*.backup
+
+# Reports excluded pending privacy review
+/Rapport*.pdf
+
+# Operating system files
+.DS_Store
+Thumbs.db
+Desktop.ini
